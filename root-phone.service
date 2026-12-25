@@ -1,0 +1,12 @@
+[Unit]
+Description=Root sul telefono (solo in locale, esposto da Tailscale)
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/root-phone serve
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

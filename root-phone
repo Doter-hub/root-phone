@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""Root sul telefono: guarda cosa fa Claude Code su questo PC e gli manda ordini.
+
+  root-phone serve     avvia il server (solo su 127.0.0.1: da fuori ci arriva soltanto Tailscale)
+  root-phone chiave    mostra indirizzo, chiave e QR per collegare il telefono
+  root-phone nuova     cambia la chiave (scollega tutti i telefoni)
+
+Legge e scrive tramite claude-mascot, lo stesso programma del pannello Super+H."""
+import hmac, importlib.machinery, importlib.util, json, os, re, secrets, shutil, subprocess, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+PORT = int(os.environ.get("ROOT_PHONE_PORT", "8723"))
+WEB = Path(os.environ.get("ROOT_PHONE_WEB") or Path.home() / ".local/share/root-phone")
+KEYF = Path(os.environ.get("ROOT_PHONE_KEY") or Path.home() / ".config/root-phone/chiave")
+ABC = "ABCDEFGHJKMNPQRSTVWXYZ23456789"            # niente 0/O, 1/I/L: si copia a mano senza errori
+MAXTXT, MAXIMG = 20000, 20 << 20
+IMG = {b"\xff\xd8\xff": "jpg", b"\x89PNG\r\n\x1a\n": "png"}
+
+
+def _env() -> None:
+    """Avviato da systemd non conosce Hyprland: lo trova da solo."""
+    run = os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    d = sorted(Path(run, "hypr").glob("*/.socket.sock"), key=lambda p: p.stat().st_mtime)
+    if d:
+        os.environ["HYPRLAND_INSTANCE_SIGNATURE"] = d[-1].parent.name
+
+
+def _mascot():
+    p = os.environ.get("ROOT_PHONE_MASCOT") or shutil.which("claude-mascot") or str(Path.home() / ".local/bin/claude-mascot")
+    l = importlib.machinery.SourceFileLoader("claude_mascot", p); s = importlib.util.spec_from_loader("claude_mascot", l)
+    sys.dont_write_bytecode = True; m = importlib.util.module_from_spec(s); l.exec_module(m); return m
+
+
+def key(new=False) -> str:
+    if new or not KEYF.exists():
+        KEYF.parent.mkdir(parents=True, exist_ok=True)
+        k = "-".join("".join(secrets.choice(ABC) for _ in range(4)) for _ in range(5))
+        fd = os.open(KEYF.with_suffix(".tmp"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.write(fd, k.encode()); os.close(fd); KEYF.with_suffix(".tmp").replace(KEYF)
+    return KEYF.read_text().strip()
+
+
+def norm(k: str) -> bytes:
+    return re.sub(r"[^A-Z0-9]", "", k.upper()).encode()
+
+
+class Core:
+    """Tutto quello che l'app puo' fare. Un ordine parte solo se la sessione e' la stessa che si vede sul telefono."""
+
+    def __init__(self, m):
+        self.m, self.act, self.lock = m, m.Activity(), threading.Lock()
+        self.menu_t, self.menu_v = 0.0, None
+
+    def session(self) -> dict:
+        ss = sorted(self.m._read_sessions().values(), key=lambda d: -d.get("t", 0))
+        return ss[0] if ss else {}
+
+    def target(self):
+        pid = self.session().get("pid")
+        return self.m._kitty_of(pid) if pid and self.m._pid_alive(pid) else None
+
+    def menu(self, fresh=False):
+        if fresh or time.time() - self.menu_t > 1.2:
+            kt = self.target(); v = None
+            try:
+                lines = self.m.screen_text(kt) if kt else []
+                p = self.m.parse_menu(lines) if lines else None
+                if p and any(self.m.HINT_RE.search(ln) for ln in lines[-12:]):
+                    v = dict(opts=p[0], cur=p[1], ask=self.ask(lines, p[0]))
+            except (subprocess.SubprocessError, OSError):
+                pass
+            self.menu_t, self.menu_v = time.time(), v
+        return self.menu_v
+
+    @staticmethod
+    def ask(lines, opts) -> str:
+        """La domanda: le righe sopra la prima opzione, fino alla riga di separazione."""
+        cl = [re.sub(r"^[\s│|❯]*", "", ln.replace("\xa0", " ")).rstrip(" │|") for ln in lines]
+        k = next((i for i in range(len(cl) - 1, -1, -1) if cl[i].strip() == opts[0]), 0); out = []
+        for ln in reversed(cl[max(0, k - 24):k]):
+            if ln and set(ln) <= set("─━-_╭╮╰╯ "):
+                break
+            out.append(ln)
+        return re.sub(r"\n{3,}", "\n\n", "\n".join(reversed(out))).strip()[-2500:]
+
+    def sid(self) -> str:
+        return self.act.path.stem if self.act.path else ""
+
+    def state(self, n: int, sid: str) -> dict:
+        with self.lock:
+            self.act.update()
+            st, info = self.m.current_state(); it = self.act.items; full = sid != self.sid() or n > len(it)
+            a = max(0, len(it) - 200) if full else n
+            items = [dict(k=i["kind"], x=(i.get("full") or i["text"])[:12000], t=i["t"], d=i.get("detail", ""), c=(i.get("new") or "")[:6000]) for i in it[a:]]
+            return dict(state=st, since=self.session().get("since"), now=time.time(), sid=self.sid(), n=len(it), full=full, items=items, ctx=self.act.ctx,
+                        cwd=self.m.Activity._short(self.session().get("cwd", "")), menu=self.menu(), ready=bool(self.target()),
+                        launch=[l for l, _ in self.m.CFG["launchers"]] if st == "off" else [])
+
+    def _kt(self, sid):
+        with self.lock:
+            self.act.update()
+            if sid != self.sid():
+                raise ValueError("La sessione è cambiata: ricontrolla e riprova")
+        kt = self.target()
+        if not kt:
+            raise ValueError("Claude Code non è aperto in un terminale che posso comandare")
+        return kt
+
+    def _k(self, kt, *a, data=None):
+        r = subprocess.run(["kitty", "@", "--to", kt[0], a[0], "--match", f"id:{kt[1]}", *a[1:]], input=data, capture_output=True, timeout=5)
+        if r.returncode:
+            raise ValueError("Il terminale non risponde")
+
+    def send(self, sid: str, text: str):
+        text = "".join(c for c in text.replace("\r", "") if c in "\n\t" or (ord(c) >= 32 and not 127 <= ord(c) < 160)).strip()   # via i codici di controllo del terminale
+        if not text or len(text) > MAXTXT:
+            raise ValueError("Messaggio vuoto o troppo lungo")
+        kt = self._kt(sid)
+        if self.menu(True):
+            raise ValueError("Prima rispondi alla domanda aperta")
+        self._k(kt, "send-text", "--bracketed-paste=enable", "--stdin", data=text.encode()); time.sleep(.2); self._k(kt, "send-key", "enter")
+
+    def pick(self, sid: str, i: int, opts: list):
+        kt = self._kt(sid); mn = self.menu(True)
+        if not mn or mn["opts"] != opts or not -1 <= i < len(opts):     # la domanda sul PC non e' piu' quella vista sul telefono
+            raise ValueError("La domanda è cambiata: ricontrolla")
+        if i < 0:
+            self._k(kt, "send-key", "escape")
+        else:
+            for _ in range(abs(i - mn["cur"])):
+                self._k(kt, "send-key", "down" if i > mn["cur"] else "up"); time.sleep(.05)
+            time.sleep(.1); now = self.menu(True)
+            if not now or now["opts"] != opts or now["cur"] != i:
+                raise ValueError("Non sono arrivato sulla risposta giusta: non ho confermato niente")
+            self._k(kt, "send-key", "enter")
+        self.menu_t = 0
+
+    def stop(self, sid: str):
+        kt = self._kt(sid)
+        if self.m.current_state()[0] == "thinking":
+            self._k(kt, "send-key", "escape")
+
+    def launch(self, i: int):
+        _env(); ch = self.m._launch_choices()                     # Hyprland puo' essere partito dopo di noi
+        if self.m.claude_pids() or not 0 <= i < len(ch):
+            raise ValueError("Claude Code è già aperto")
+        real, self.m.subprocess = self.m.subprocess, _Pick(self.m.subprocess, i)     # stesso avvio del pannello, senza il menu sullo schermo
+        try:
+            self.m.cmd_launch(quiet=True)
+        finally:
+            self.m.subprocess = real
+
+    def photo(self, data: bytes) -> str:
+        ext = next((e for s, e in IMG.items() if data.startswith(s)), None)
+        if not ext:
+            raise ValueError("Mando solo foto JPG o PNG")
+        self.m.SHOTS.mkdir(parents=True, exist_ok=True); p = self.m.SHOTS / f"telefono-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}.{ext}"; p.write_bytes(data); return str(p)
+
+
+class _Pick:
+    """subprocess, ma al posto di rofi risponde con la scelta fatta sul telefono."""
+    def __init__(self, real, i): self._r, self._i = real, i
+    def __getattr__(self, n): return getattr(self._r, n)
+    def run(self, cmd, *a, **k):
+        return self._r.CompletedProcess(cmd, 0, stdout=f"{self._i}\n", stderr="") if cmd and cmd[0] == "rofi" else self._r.run(cmd, *a, **k)
+
+
+class Web(BaseHTTPRequestHandler):
+    core: Core = None
+    fails: list = []
+    protocol_version, server_version, sys_version, timeout = "HTTP/1.1", "root", "", 30
+
+    def log_message(self, *a): pass
+
+    def out(self, code, body, ctype="application/json", cache="no-store"):
+        b = json.dumps(body, ensure_ascii=False).encode() if ctype == "application/json" else body
+        self.send_response(code)
+        for k, v in {"Content-Type": ctype, "Content-Length": str(len(b)), "Cache-Control": cache, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+                     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}.items():
+            self.send_header(k, v)
+        if code >= 400:
+            self.send_header("Connection", "close"); self.close_connection = True
+        self.end_headers(); self.wfile.write(b)
+
+    def host_ok(self):                               # contro i siti che provano a farsi passare per questo indirizzo
+        h = (self.headers.get("Host") or "").rsplit(":", 1)[0].lower()
+        return h in ("127.0.0.1", "localhost") or h.endswith(".ts.net")
+
+    def auth(self):
+        now = time.time(); Web.fails = [t for t in Web.fails if now - t < 60]
+        if len(Web.fails) >= 10:
+            self.out(429, dict(err="Troppi tentativi: aspetta un minuto")); return False
+        if hmac.compare_digest(norm(self.headers.get("X-Chiave") or ""), norm(key())):
+            return True
+        Web.fails.append(now); self.out(401, dict(err="Chiave sbagliata")); return False
+
+    def do_GET(self):
+        if not self.host_ok():
+            return self.out(403, dict(err="no"))
+        u = urlsplit(self.path); p = u.path; q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        if p == "/api/state":
+            if self.auth():
+                try: self.out(200, self.core.state(max(0, int(q.get("n", "0"))), q.get("sid", "")))
+                except ValueError as e: self.out(400, dict(err=str(e)))
+            return
+        if p == "/":
+            c = self.core.m.LOOK; v = "".join(f"--{k.replace('_', '-')}:{x};" for k, x in c.items())
+            return self.out(200, (WEB / "index.html").read_text().replace("/*COLORI*/", v).encode(), "text/html; charset=utf-8")
+        if p in ("/app.js", "/manifest.json", "/icona-192.png", "/icona-512.png"):
+            t = {"js": "text/javascript; charset=utf-8", "json": "application/manifest+json", "png": "image/png"}[p.rsplit(".", 1)[1]]
+            return self.out(200, (WEB / p[1:]).read_bytes(), t, "no-cache")
+        if re.fullmatch(r"/s/(idle|thinking|done|attention)-\d{1,2}\.svg", p) and (self.core.m.SHARE / p[3:]).exists():
+            return self.out(200, (self.core.m.SHARE / p[3:]).read_bytes(), "image/svg+xml", "max-age=3600")
+        self.out(404, dict(err="non c'è"))
+
+    def do_POST(self):
+        if not self.host_ok():
+            return self.out(403, dict(err="no"))
+        if not self.auth():
+            return
+        try:
+            n = int(self.headers.get("Content-Length") or 0); p = urlsplit(self.path).path
+            if not 0 <= n <= (MAXIMG if p == "/api/photo" else 200000):
+                return self.out(413, dict(err="Troppo grande"))
+            raw = self.rfile.read(n); c = self.core; r = {}
+            if p == "/api/photo":
+                r["path"] = c.photo(raw)
+            else:
+                d = json.loads(raw or b"{}"); sid = str(d.get("sid", ""))
+                if p == "/api/send": c.send(sid, str(d.get("text", "")))
+                elif p == "/api/pick": c.pick(sid, int(d["i"]), list(d["opts"]))
+                elif p == "/api/stop": c.stop(sid)
+                elif p == "/api/launch": c.launch(int(d["i"]))
+                else: return self.out(404, dict(err="non c'è"))
+            self.out(200, dict(ok=True, **r))
+        except (ValueError, KeyError, TypeError) as e:
+            self.out(409, dict(err=str(e) or "Richiesta sbagliata"))
+        except (subprocess.SubprocessError, OSError):
+            self.out(500, dict(err="Il PC non è riuscito a farlo"))
+
+
+def address() -> str:
+    try:
+        n = json.loads(subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True).stdout)["Self"]["DNSName"].rstrip(".")
+        return f"https://{n}/" if n else ""
+    except (OSError, ValueError, KeyError):
+        return ""
+
+
+def main(a):
+    c = a[1] if len(a) > 1 else ""
+    if c == "serve":
+        _env(); key(); Web.core = Core(_mascot()); ThreadingHTTPServer.daemon_threads = True
+        ThreadingHTTPServer(("127.0.0.1", PORT), Web).serve_forever()
+    elif c in ("chiave", "nuova"):
+        k = key(c == "nuova"); u = address()
+        print(f"Indirizzo: {u or '(Tailscale non è ancora collegato)'}\nChiave:    {k}")
+        if u and shutil.which("qrencode"):
+            subprocess.run(["qrencode", "-t", "ANSIUTF8", f"{u}#{k}"])
+    else:
+        print(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv)
