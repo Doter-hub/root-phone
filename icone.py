@@ -8,3 +8,7 @@ for n in (192, 512):
     c.set_source_rgb(*r(m.LOOK["back"])); c.paint(); k = int(n * .62 / max(w, h)); ox, oy = (n - w * k) // 2, (n - h * k) // 2
     for (x, y), q in px.items(): c.set_source_rgb(*r(q)); c.rectangle(ox + (x - min(xs)) * k, oy + (y - min(ys)) * k, k, k); c.fill()
     s.write_to_png(f"{sys.argv[1]}/icona-{n}.png")
+s = cairo.ImageSurface(cairo.FORMAT_ARGB32, 96, 96); c = cairo.Context(s); c.set_antialias(cairo.ANTIALIAS_NONE); c.set_source_rgb(1, 1, 1); k = 84 // max(w, h)   # sagoma bianca per la barra di stato
+for (x, y), q in px.items():
+    if q != m.LOOK["eye"]: c.rectangle((96 - w * k) // 2 + (x - min(xs)) * k, (96 - h * k) // 2 + (y - min(ys)) * k, k, k); c.fill()
+s.write_to_png(f"{sys.argv[1]}/badge.png")

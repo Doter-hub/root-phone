@@ -91,5 +91,28 @@ $('go').onclick = async () => {
   busy = false; poll();
 };
 $('stop').onclick = async () => { $('stop').disabled = true; try { await api('/api/stop', { sid }) } catch (e) { say(e.message) } $('stop').disabled = false; poll() };
-function start() { $('in').hidden = true; $('app').hidden = false; grow(); poll() }
+
+// avvisi: il permesso si chiede solo toccando la campanella
+const okPush = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window; let sw;
+const salva = () => new Promise((ok, no) => { const r = indexedDB.open('root', 1); r.onupgradeneeded = () => r.result.createObjectStore('k'); r.onerror = () => no(r.error); r.onsuccess = () => { const t = r.result.transaction('k', 'readwrite'); t.objectStore('k').put(K, 'chiave'); t.oncomplete = () => { r.result.close(); ok() }; t.onerror = () => no(t.error) } });
+const bell = on => $('avv').setAttribute('aria-pressed', on);
+async function iscrivi() {
+  await salva(); await navigator.serviceWorker.ready; const { k } = await api('/api/avvisi'), b = Uint8Array.from(atob(k.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)); let s = await sw.pushManager.getSubscription();
+  if (s && s.options.applicationServerKey && String(new Uint8Array(s.options.applicationServerKey)) != String(b)) { await s.unsubscribe(); s = null }
+  s = s || await sw.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b }); await api('/api/avvisi', { url: s.endpoint, on: true });
+}
+async function avvisi() {
+  if (!okPush) return; $('avv').hidden = false;
+  try { sw = await navigator.serviceWorker.register('/sw.js'); if (localStorage.avvisi == '1' && Notification.permission == 'granted') { await iscrivi(); bell(true) } } catch (e) { say('Avvisi: ' + e.message) }
+}
+$('avv').onclick = async () => {
+  $('avv').disabled = true;
+  try {
+    if (localStorage.avvisi == '1' && $('avv').getAttribute('aria-pressed') == 'true') { const s = await sw.pushManager.getSubscription(); if (s) { await api('/api/avvisi', { url: s.endpoint, on: false }); await s.unsubscribe() } localStorage.avvisi = '0'; bell(false) }
+    else if (await Notification.requestPermission() != 'granted') say('Il telefono blocca gli avvisi: accendili nelle impostazioni di Chrome per questa app');
+    else { await iscrivi(); localStorage.avvisi = '1'; bell(true) }
+  } catch (e) { say(e.name == 'AbortError' ? 'Il browser non riesce a registrarsi per gli avvisi. In Brave vanno accesi i servizi push di Google' : e.message) }
+  $('avv').disabled = false;
+};
+function start() { $('in').hidden = true; $('app').hidden = false; grow(); poll(); avvisi() }
 K ? start() : login();

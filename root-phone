@@ -6,7 +6,7 @@
   root-phone nuova     cambia la chiave (scollega tutti i telefoni)
 
 Legge e scrive tramite claude-mascot, lo stesso programma del pannello Super+H."""
-import hmac, importlib.machinery, importlib.util, json, os, re, secrets, shutil, subprocess, sys, threading, time
+import base64, hmac, importlib.machinery, importlib.util, json, os, re, secrets, shutil, subprocess, sys, threading, time, urllib.error, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -165,6 +165,96 @@ class Core:
         self.m.SHOTS.mkdir(parents=True, exist_ok=True); p = self.m.SHOTS / f"telefono-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}.{ext}"; p.write_bytes(data); return str(p)
 
 
+def b64(b: bytes) -> str:
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+class Push:
+    """Avvisi al telefono (Web Push). Al servizio di Google va solo una sveglia vuota e firmata: il testo resta sul PC."""
+    HOSTS = re.compile(r"(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|web\.push\.apple\.com)$")
+
+    def __init__(self):
+        self.pem, self.subf, self.lock = KEYF.with_name("avvisi.pem"), KEYF.with_name("avvisi.json"), threading.Lock()
+        if not self.pem.exists():
+            old = os.umask(0o077)
+            try: subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(self.pem)], check=True, capture_output=True)
+            finally: os.umask(old)
+        self.pub = subprocess.run(["openssl", "ec", "-in", str(self.pem), "-pubout", "-outform", "DER"], check=True, capture_output=True).stdout[-65:]
+
+    def subs(self) -> list:
+        try: return json.loads(self.subf.read_text())
+        except (OSError, ValueError): return []
+
+    def save(self, v: list):
+        t = self.subf.with_suffix(".tmp"); fd = os.open(t, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600); os.write(fd, json.dumps(v).encode()); os.close(fd); t.replace(self.subf)
+
+    def edit(self, url: str, on: bool) -> bool:
+        u = urlsplit(url)
+        if u.scheme != "https" or u.port or u.username or not self.HOSTS.fullmatch(u.hostname or "") or len(url) > 1000:
+            raise ValueError("Questo browser non sa ricevere avvisi")
+        with self.lock:
+            v = self.subs(); new = url not in v; v = [x for x in v if x != url]; self.save((v + [url])[-5:] if on else v); return new
+
+    def jwt(self, aud: str) -> str:
+        h = b64(b'{"typ":"JWT","alg":"ES256"}') + "." + b64(json.dumps(dict(aud=aud, exp=int(time.time()) + 6 * 3600, sub="mailto:nobody@example.com")).encode())
+        d = subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(self.pem)], input=h.encode(), check=True, capture_output=True).stdout
+        n = d[3]; r, s = d[4:4 + n], d[6 + n:6 + n + d[5 + n]]                    # firma DER -> r e s da 32 byte
+        return h + "." + b64(r.lstrip(b"\0").rjust(32, b"\0") + s.lstrip(b"\0").rjust(32, b"\0"))
+
+    def send(self) -> int:
+        good = 0
+        for url in self.subs():
+            u = urlsplit(url)
+            try:
+                rq = urllib.request.Request(url, data=b"", method="POST", headers={"Authorization": f"vapid t={self.jwt(f'https://{u.hostname}')}, k={b64(self.pub)}", "TTL": "3600", "Urgency": "high", "Content-Type": "application/octet-stream"})
+                with urllib.request.urlopen(rq, timeout=10): good += 1
+            except urllib.error.HTTPError as e:
+                print("avviso rifiutato:", e.code, e.read(200), file=sys.stderr, flush=True)
+                if e.code in (404, 410): self.edit(url, False)                      # telefono scollegato
+            except OSError as e:
+                print("avviso non spedito:", e, file=sys.stderr, flush=True)
+        return good
+
+
+class Watch:
+    """Decide quando avvisare: lavoro finito o domanda aperta, se non stai gia' guardando l'app e non sei al PC."""
+
+    def __init__(self, core, push):
+        self.core, self.push, self.note = core, push, {}
+        self.seen = self.mouse_t = 0.0; self.mouse, self.prev, self.ask, self.phone = "", "", "", False
+
+    def here(self) -> bool:
+        """Al PC: il mouse si e' mosso da meno di un minuto."""
+        try: p = subprocess.run(["hyprctl", "cursorpos"], capture_output=True, text=True, timeout=3).stdout
+        except (OSError, subprocess.SubprocessError): return False
+        if p != self.mouse:
+            self.mouse_t = time.time() if self.mouse else 0; self.mouse = p
+        return time.time() - self.mouse_t < 60
+
+    def tell(self, t: str, b: str) -> int:
+        self.note = dict(t=t, b=b); return self.push.send()
+
+    def step(self):
+        c = self.core; st = c.m.current_state()[0]; mn = c.menu() if st in ("thinking", "attention") else None; here = self.here()
+        ask = json.dumps(mn["opts"] + [mn["ask"]]) if mn else ""; ev = None
+        if ask and ask != self.ask: ev = ("Ho bisogno di te", mn["ask"])
+        elif st == "done" and self.prev in ("thinking", "attention"):
+            try: ev = ("Ho finito", c.m.LAST.read_text())
+            except OSError: ev = ("Ho finito", "")
+        self.ask, self.prev = ask, st
+        if ev and time.time() - self.seen > 6 and (self.phone or not here):
+            self.tell(ev[0], re.sub(r"\s+", " ", re.sub(r"[*`#|]", "", ev[1])).strip()[:180])
+        if st == "done" and not ask: self.phone = False                             # il prossimo ordine decide di nuovo
+
+    def loop(self):
+        while True:
+            time.sleep(2)
+            try:
+                if self.push.subs(): self.step()
+            except Exception as e:
+                print("avvisi:", repr(e), file=sys.stderr, flush=True)
+
+
 class _Pick:
     """subprocess, ma al posto di rofi risponde con la scelta fatta sul telefono."""
     def __init__(self, real, i): self._r, self._i = real, i
@@ -175,6 +265,8 @@ class _Pick:
 
 class Web(BaseHTTPRequestHandler):
     core: Core = None
+    push: Push = None
+    watch: Watch = None
     fails: list = []
     protocol_version, server_version, sys_version, timeout = "HTTP/1.1", "root", "", 30
 
@@ -184,7 +276,7 @@ class Web(BaseHTTPRequestHandler):
         b = json.dumps(body, ensure_ascii=False).encode() if ctype == "application/json" else body
         self.send_response(code)
         for k, v in {"Content-Type": ctype, "Content-Length": str(len(b)), "Cache-Control": cache, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
-                     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}.items():
+                     "Content-Security-Policy": "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}.items():
             self.send_header(k, v)
         if code >= 400:
             self.send_header("Connection", "close"); self.close_connection = True
@@ -208,13 +300,17 @@ class Web(BaseHTTPRequestHandler):
         u = urlsplit(self.path); p = u.path; q = {k: v[0] for k, v in parse_qs(u.query).items()}
         if p == "/api/state":
             if self.auth():
+                if self.watch: self.watch.seen = time.time()
                 try: self.out(200, self.core.state(max(0, int(q.get("n", "0"))), q.get("sid", "")))
                 except ValueError as e: self.out(400, dict(err=str(e)))
+            return
+        if p in ("/api/avviso", "/api/avvisi"):
+            if self.auth(): self.out(200, self.watch.note if p == "/api/avviso" else dict(k=b64(self.push.pub)))
             return
         if p == "/":
             c = self.core.m.LOOK; v = "".join(f"--{k.replace('_', '-')}:{x};" for k, x in c.items())
             return self.out(200, (WEB / "index.html").read_text().replace("/*COLORI*/", v).encode(), "text/html; charset=utf-8")
-        if p in ("/app.js", "/manifest.json", "/icona-192.png", "/icona-512.png"):
+        if p in ("/app.js", "/sw.js", "/badge.png", "/manifest.json", "/icona-192.png", "/icona-512.png"):
             t = {"js": "text/javascript; charset=utf-8", "json": "application/manifest+json", "png": "image/png"}[p.rsplit(".", 1)[1]]
             return self.out(200, (WEB / p[1:]).read_bytes(), t, "no-cache")
         if re.fullmatch(r"/s/(idle|thinking|done|attention)-\d{1,2}\.svg", p) and (self.core.m.SHARE / p[3:]).exists():
@@ -236,10 +332,14 @@ class Web(BaseHTTPRequestHandler):
             else:
                 d = json.loads(raw or b"{}"); sid = str(d.get("sid", ""))
                 if p == "/api/send": c.send(sid, str(d.get("text", "")))
+                elif p == "/api/avvisi":
+                    if self.push.edit(str(d["url"]), bool(d["on"])) and d["on"] and not self.watch.tell("Avvisi accesi", "Ti scrivo qui quando ho finito o ho bisogno di te"):
+                        raise ValueError("Il servizio di avvisi non risponde: riprova")
                 elif p == "/api/pick": c.pick(sid, int(d["i"]), list(d["opts"]))
                 elif p == "/api/stop": c.stop(sid)
                 elif p == "/api/launch": c.launch(int(d["i"]))
                 else: return self.out(404, dict(err="non c'è"))
+            if self.watch and p in ("/api/send", "/api/pick"): self.watch.phone = True
             self.out(200, dict(ok=True, **r))
         except (ValueError, KeyError, TypeError) as e:
             self.out(409, dict(err=str(e) or "Richiesta sbagliata"))
@@ -258,9 +358,10 @@ def address() -> str:
 def main(a):
     c = a[1] if len(a) > 1 else ""
     if c == "serve":
-        _env(); key(); Web.core = Core(_mascot()); ThreadingHTTPServer.daemon_threads = True
+        _env(); key(); Web.core = Core(_mascot()); Web.push = Push(); Web.watch = Watch(Web.core, Web.push); threading.Thread(target=Web.watch.loop, daemon=True).start(); ThreadingHTTPServer.daemon_threads = True
         ThreadingHTTPServer(("127.0.0.1", PORT), Web).serve_forever()
     elif c in ("chiave", "nuova"):
+        if c == "nuova": KEYF.with_name("avvisi.json").unlink(missing_ok=True)      # niente piu' avvisi ai telefoni scollegati
         k = key(c == "nuova"); u = address()
         print(f"Indirizzo: {u or '(Tailscale non è ancora collegato)'}\nChiave:    {k}")
         if u and shutil.which("qrencode"):
