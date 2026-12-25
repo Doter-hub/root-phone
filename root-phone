@@ -51,7 +51,7 @@ class Core:
 
     def __init__(self, m):
         self.m, self.act, self.lock = m, m.Activity(), threading.Lock()
-        self.menu_t, self.menu_v = 0.0, None
+        self.menu_t, self.menu_v, self.tot = 0.0, None, 0
 
     def session(self) -> dict:
         ss = sorted(self.m._read_sessions().values(), key=lambda d: -d.get("t", 0))
@@ -85,22 +85,28 @@ class Core:
             out.append(ln)
         return re.sub(r"\n{3,}", "\n\n", "\n".join(reversed(out))).strip()[-2500:]
 
+    def update(self) -> None:
+        """Il lettore tiene solo le ultime 400 voci: qui si conta quante ne sono passate in tutto, cosi' il telefono sa cosa gli manca."""
+        old = self.act.items[-1] if self.act.items else None; self.act.update(); it = self.act.items
+        k = next((j for j in range(len(it) - 1, -1, -1) if it[j] is old), None) if old else -1
+        self.tot += len(it) - 1 - k if k is not None else len(it) + 1000      # ricominciato da capo: salta avanti, il telefono ricarica tutto
+
     def sid(self) -> str:
         return self.act.path.stem if self.act.path else ""
 
     def state(self, n: int, sid: str) -> dict:
         with self.lock:
-            self.act.update()
-            st, info = self.m.current_state(); it = self.act.items; full = sid != self.sid() or n > len(it)
-            a = max(0, len(it) - 200) if full else n
+            self.update()
+            st, info = self.m.current_state(); it = self.act.items; base = self.tot - len(it); full = sid != self.sid() or not base <= n <= self.tot
+            a = max(0, len(it) - 200) if full else n - base
             items = [dict(k=i["kind"], x=(i.get("full") or i["text"])[:12000], t=i["t"], d=i.get("detail", ""), c=(i.get("new") or "")[:6000]) for i in it[a:]]
-            return dict(state=st, since=self.session().get("since"), now=time.time(), sid=self.sid(), n=len(it), full=full, items=items, ctx=self.act.ctx,
+            return dict(state=st, since=self.session().get("since"), now=time.time(), sid=self.sid(), n=self.tot, full=full, items=items, ctx=self.act.ctx,
                         cwd=self.m.Activity._short(self.session().get("cwd", "")), menu=self.menu(), ready=bool(self.target()),
                         launch=[l for l, _ in self.m.CFG["launchers"]] if st == "off" else [])
 
     def _kt(self, sid):
         with self.lock:
-            self.act.update()
+            self.update()
             if sid != self.sid():
                 raise ValueError("La sessione è cambiata: ricontrolla e riprova")
         kt = self.target()
