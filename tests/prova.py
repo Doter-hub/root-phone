@@ -28,6 +28,7 @@ try:
     a, la = kitty("testo"); b, lb = kitty("menu"); core.target = lambda: a
     ok("chiave privata 600", oct(os.stat(T / "k").st_mode)[-3:] == "600"); ok("senza chiave", rq("/api/state", k="")[0] == 401); ok("chiave sbagliata", rq("/api/send", dict(sid="sess-1", text="x"), k="AAAA")[0] == 401)
     ok("host estraneo", rq("/api/state", host="evil.com")[0] == 403); ok("host tailscale", rq("/api/state", host="pc.tail1.ts.net")[0] == 200); ok("chiave minuscola va bene", rq("/api/state", k=key.lower().replace("-", " "))[0] == 200)
+    (T / "root.apk").write_bytes(b"PK"); ok("scarica app", rq("/root.apk", k="")[1] == b"PK")
     ok("percorsi strani", rq("/../k")[0] == 404 and rq("/s/../../x.svg")[0] == 404); ok("pagina", b"--accent:" in rq("/")[1])
     s = rq("/api/state?n=0")[1]; ok("lavoro letto", [i["k"] for i in s["items"]] == ["user", "edit", "reply"] and s["items"][2]["x"].count("\n") == 2, s)
     tr.open("a").write(L("user", "nuovo") + "\n"); s = rq("/api/state?n=3&sid=sess-1")[1]; ok("solo le novita'", len(s["items"]) == 1 and not s["full"], s)

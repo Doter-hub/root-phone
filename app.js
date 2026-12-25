@@ -69,11 +69,11 @@ async function poll(now) {
   const g = ++gen; clearTimeout(timer);
   try {
     const r = await api(`/api/state?n=${n}&sid=${encodeURIComponent(sid)}`); if (g != gen) return; const b = bottom(), first = r.full;
-    giu = 0; off = r.now - Date.now() / 1000; if (r.full) { $('f').replaceChildren(); grp = null; wait = []; }
+    giu = 0; apri(false); off = r.now - Date.now() / 1000; if (r.full) { $('f').replaceChildren(); grp = null; wait = []; }
     sid = r.sid; n = r.n; S = r; r.items.forEach(add); if (r.state != 'thinking' && wait.length) { wait = wait.filter(w => Date.now() - w.t < 8000 || (w.e.remove(), false)) } wait.forEach(w => $('f').append(w.e));
     menu(r.menu); $('go').disabled = busy || !r.ready; if (r.state == 'off') { if (!$('la')) { const d = E('div'); d.id = 'la'; r.launch.forEach((l, i) => { const x = E('button', 'big', 'Avvia: ' + l); x.onclick = async () => { x.disabled = true; try { await api('/api/launch', { i }) } catch (e) { say(e.message) } x.disabled = false; poll() }; d.append(x) }); $('f').append(d) } } else $('la')?.remove();
     draw(); if (first || (b && r.items.length)) down(); $('giu').hidden = bottom();
-  } catch (e) { if (g != gen || !K) return; if (e.net) { S = null; giu = giu || Date.now(); const pre = Date.now() - giu < 15000; $('st').textContent = pre ? 'Mi collego' : 'Non raggiungo il PC'; $('sub').textContent = pre ? 'aspetto la VPN' : 'È acceso? Tailscale è attivo?'; $('bar').className = ''; $('stop').hidden = true } else say(e.message) }
+  } catch (e) { if (g != gen || !K) return; if (e.net) { S = null; apri(true); giu = giu || Date.now(); const pre = Date.now() - giu < 15000; $('st').textContent = pre ? 'Mi collego' : 'Non raggiungo il PC'; $('sub').textContent = pre ? 'aspetto la VPN' : 'È acceso? Tailscale è attivo?'; $('bar').className = ''; $('stop').hidden = true } else say(e.message) }
   if (g == gen && K && !document.hidden) timer = setTimeout(poll, S ? (S.state == 'thinking' || S.menu ? 1500 : 3000) : giu && Date.now() - giu < 15000 ? 700 : 3000);
 }
 document.onvisibilitychange = () => { if (!document.hidden && K) { giu = 0; poll() } else clearTimeout(timer) };
@@ -101,8 +101,13 @@ async function iscrivi() {
   if (s && s.options.applicationServerKey && String(new Uint8Array(s.options.applicationServerKey)) != String(b)) { await s.unsubscribe(); s = null }
   s = s || await sw.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b }); await api('/api/avvisi', { url: s.endpoint, on: true, p: s.toJSON().keys.p256dh, a: s.toJSON().keys.auth });
 }
+// l'app Android (UA RootApp) accende la VPN da sola; in Chrome si offre di installarla e le si passa la chiave
+const inApp = navigator.userAgent.includes('RootApp/'), android = /Android/.test(navigator.userAgent), lega = () => `intent://apri/${encodeURIComponent(K)}#Intent;scheme=rootapp;package=it.doterhub.root;end`;
+function nuova() { $('nuova').hidden = inApp || !android || localStorage.nuova == '0'; $('lega').href = lega() }
+$('lega').onclick = () => { localStorage.app = '1' }; $('nuova').querySelector('button').onclick = () => { localStorage.nuova = '0'; nuova() };
+function apri(si) { if (!si || inApp || localStorage.app != '1') return $('apri')?.remove(); if (!$('apri')) { const a = E('a', '', 'Apri l\'app Root'); a.id = 'apri'; a.href = lega(); $('f').append(a); down() } }
 async function avvisi() {
-  if (!okPush) return; $('avv').hidden = false;
+  nuova(); if (inApp && 'serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => { }); if (inApp || !okPush) return; $('avv').hidden = false;
   try { sw = await navigator.serviceWorker.register('/sw.js'); if (localStorage.avvisi == '1' && Notification.permission == 'granted') { await iscrivi(); bell(true) } } catch (e) { say('Avvisi: ' + e.message) }
 }
 $('avv').onclick = async () => {

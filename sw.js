@@ -6,7 +6,7 @@ const chiave = async () => { const d = await db(); return new Promise((ok, no) =
 const GUSCIO = ['/', '/app.js', '/manifest.json', '/icona-192.png', '/s/idle-0.svg'];
 self.addEventListener('install', e => { self.skipWaiting(); e.waitUntil(caches.open('guscio').then(c => c.addAll(GUSCIO))) });
 self.addEventListener('fetch', e => {
-  const u = new URL(e.request.url); if (e.request.method != 'GET' || u.origin != location.origin || u.pathname.startsWith('/api/')) return;
+  const u = new URL(e.request.url); if (e.request.method != 'GET' || u.origin != location.origin || !(GUSCIO.includes(u.pathname) || u.pathname.startsWith('/s/'))) return;
   const k = u.pathname, rete = fetch(e.request).then(async r => { if (r.ok) { const x = r.clone(); await (await caches.open('guscio')).put(k, x) } return r });
   e.waitUntil(rete.catch(() => { }));
   e.respondWith((async () => { const c = await caches.match(k); if (!c) return rete; if (k.startsWith('/s/')) return c; return Promise.race([rete.catch(() => c), new Promise(ok => setTimeout(ok, 1200, c))]) })());

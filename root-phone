@@ -336,6 +336,8 @@ class Web(BaseHTTPRequestHandler):
         if p in ("/app.js", "/sw.js", "/badge.png", "/manifest.json", "/icona-192.png", "/icona-512.png"):
             t = {"js": "text/javascript; charset=utf-8", "json": "application/manifest+json", "png": "image/png"}[p.rsplit(".", 1)[1]]
             return self.out(200, (WEB / p[1:]).read_bytes(), t, "no-cache")
+        if p == "/root.apk" and (WEB / "root.apk").exists():
+            return self.out(200, (WEB / "root.apk").read_bytes(), "application/vnd.android.package-archive")
         if re.fullmatch(r"/s/(idle|thinking|done|attention)-\d{1,2}\.svg", p) and (self.core.m.SHARE / p[3:]).exists():
             return self.out(200, (self.core.m.SHARE / p[3:]).read_bytes(), "image/svg+xml", "max-age=3600")
         self.out(404, dict(err="non c'è"))
