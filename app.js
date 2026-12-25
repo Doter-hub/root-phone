@@ -2,11 +2,11 @@
 const $ = i => document.getElementById(i), E = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e };
 const NOMI = { thinking: 'Lavoro', done: 'Ho finito', attention: 'Ho bisogno di te', idle: 'In attesa di ordini', off: 'Claude Code è chiuso' }, FR = { idle: 24, thinking: 8, done: 32, attention: 4 };
 if (location.hash.length > 8) { localStorage.chiave = decodeURIComponent(location.hash.slice(1)); history.replaceState(null, '', '/') }
-let K = localStorage.chiave || '', sid = '', n = 0, S = null, off = 0, foto = null, wait = [], grp = null, busy = false, menuKey = '', gen = 0, timer;
+let K = localStorage.chiave || '', sid = '', n = 0, S = null, off = 0, foto = null, wait = [], grp = null, busy = false, menuKey = '', gen = 0, timer, giu = 0;
 $('t').value = localStorage.bozza || '';
 
 async function api(p, body, raw) {
-  const c = new AbortController(), to = setTimeout(() => c.abort(), raw ? 60000 : 12000);
+  const c = new AbortController(), to = setTimeout(() => c.abort(), raw ? 60000 : S ? 12000 : 3500);
   try {
     const r = await fetch(p, { method: body === undefined ? 'GET' : 'POST', headers: { 'X-Chiave': K }, body: body === undefined ? undefined : raw ? body : JSON.stringify(body), signal: c.signal, cache: 'no-store' });
     const j = await r.json().catch(() => ({}));
@@ -69,14 +69,14 @@ async function poll(now) {
   const g = ++gen; clearTimeout(timer);
   try {
     const r = await api(`/api/state?n=${n}&sid=${encodeURIComponent(sid)}`); if (g != gen) return; const b = bottom(), first = r.full;
-    off = r.now - Date.now() / 1000; if (r.full) { $('f').replaceChildren(); grp = null; wait = []; }
+    giu = 0; off = r.now - Date.now() / 1000; if (r.full) { $('f').replaceChildren(); grp = null; wait = []; }
     sid = r.sid; n = r.n; S = r; r.items.forEach(add); if (r.state != 'thinking' && wait.length) { wait = wait.filter(w => Date.now() - w.t < 8000 || (w.e.remove(), false)) } wait.forEach(w => $('f').append(w.e));
     menu(r.menu); $('go').disabled = busy || !r.ready; if (r.state == 'off') { if (!$('la')) { const d = E('div'); d.id = 'la'; r.launch.forEach((l, i) => { const x = E('button', 'big', 'Avvia: ' + l); x.onclick = async () => { x.disabled = true; try { await api('/api/launch', { i }) } catch (e) { say(e.message) } x.disabled = false; poll() }; d.append(x) }); $('f').append(d) } } else $('la')?.remove();
     draw(); if (first || (b && r.items.length)) down(); $('giu').hidden = bottom();
-  } catch (e) { if (g != gen || !K) return; if (e.net) { S = null; $('st').textContent = 'Non raggiungo il PC'; $('sub').textContent = 'È acceso? Tailscale è attivo?'; $('bar').className = ''; $('stop').hidden = true } else say(e.message) }
-  if (g == gen && K && !document.hidden) timer = setTimeout(poll, S ? (S.state == 'thinking' || S.menu ? 1500 : 3000) : 4000);
+  } catch (e) { if (g != gen || !K) return; if (e.net) { S = null; giu = giu || Date.now(); const pre = Date.now() - giu < 15000; $('st').textContent = pre ? 'Mi collego' : 'Non raggiungo il PC'; $('sub').textContent = pre ? 'aspetto la VPN' : 'È acceso? Tailscale è attivo?'; $('bar').className = ''; $('stop').hidden = true } else say(e.message) }
+  if (g == gen && K && !document.hidden) timer = setTimeout(poll, S ? (S.state == 'thinking' || S.menu ? 1500 : 3000) : giu && Date.now() - giu < 15000 ? 700 : 3000);
 }
-document.onvisibilitychange = () => { if (!document.hidden && K) poll(); else clearTimeout(timer) };
+document.onvisibilitychange = () => { if (!document.hidden && K) { giu = 0; poll() } else clearTimeout(timer) };
 
 const grow = () => { const t = $('t'); t.style.height = 'auto'; t.style.height = t.scrollHeight + 2 + 'px'; localStorage.bozza = t.value }; $('t').oninput = grow;
 function setFoto(b) { foto = b; const i = $('ph').querySelector('img'); if (i.src) URL.revokeObjectURL(i.src); if (b) i.src = URL.createObjectURL(b); else i.removeAttribute('src'); $('ph').hidden = !b }
@@ -99,7 +99,7 @@ const bell = on => $('avv').setAttribute('aria-pressed', on);
 async function iscrivi() {
   await salva(); await navigator.serviceWorker.ready; const { k } = await api('/api/avvisi'), b = Uint8Array.from(atob(k.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)); let s = await sw.pushManager.getSubscription();
   if (s && s.options.applicationServerKey && String(new Uint8Array(s.options.applicationServerKey)) != String(b)) { await s.unsubscribe(); s = null }
-  s = s || await sw.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b }); await api('/api/avvisi', { url: s.endpoint, on: true });
+  s = s || await sw.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b }); await api('/api/avvisi', { url: s.endpoint, on: true, p: s.toJSON().keys.p256dh, a: s.toJSON().keys.auth });
 }
 async function avvisi() {
   if (!okPush) return; $('avv').hidden = false;

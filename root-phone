@@ -169,8 +169,26 @@ def b64(b: bytes) -> str:
     return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
 
 
+def unb64(s: str) -> bytes:
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def seal(text: bytes, p256: bytes, auth: bytes, priv=None, salt=None) -> bytes:
+    """Cifra il testo per un solo telefono (RFC 8291): Google lo trasporta ma non puo' leggerlo."""
+    from cryptography.hazmat.primitives import hashes, serialization as se
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+    priv, salt = priv or ec.generate_private_key(ec.SECP256R1()), salt or os.urandom(16)
+    pub = priv.public_key().public_bytes(se.Encoding.X962, se.PublicFormat.UncompressedPoint)
+    kd = lambda s, k, i, n: HKDF(hashes.SHA256(), n, s, i).derive(k)
+    ikm = kd(auth, priv.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), p256)), b"WebPush: info\0" + p256 + pub, 32)
+    c = AESGCM(kd(salt, ikm, b"Content-Encoding: aes128gcm\0", 16)).encrypt(kd(salt, ikm, b"Content-Encoding: nonce\0", 12), text + b"\2", None)
+    return salt + (4096).to_bytes(4, "big") + bytes([len(pub)]) + pub + c
+
+
 class Push:
-    """Avvisi al telefono (Web Push). Al servizio di Google va solo una sveglia vuota e firmata: il testo resta sul PC."""
+    """Avvisi al telefono (Web Push). Con python-cryptography il testo parte cifrato; senza, parte una sveglia vuota e il testo si chiede al PC."""
     HOSTS = re.compile(r"(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|web\.push\.apple\.com)$")
 
     def __init__(self):
@@ -182,18 +200,20 @@ class Push:
         self.pub = subprocess.run(["openssl", "ec", "-in", str(self.pem), "-pubout", "-outform", "DER"], check=True, capture_output=True).stdout[-65:]
 
     def subs(self) -> list:
-        try: return json.loads(self.subf.read_text())
+        try: return [x if isinstance(x, dict) else dict(u=x) for x in json.loads(self.subf.read_text())]
         except (OSError, ValueError): return []
 
     def save(self, v: list):
         t = self.subf.with_suffix(".tmp"); fd = os.open(t, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600); os.write(fd, json.dumps(v).encode()); os.close(fd); t.replace(self.subf)
 
-    def edit(self, url: str, on: bool) -> bool:
+    def edit(self, url: str, on: bool, p="", a="") -> bool:
         u = urlsplit(url)
         if u.scheme != "https" or u.port or u.username or not self.HOSTS.fullmatch(u.hostname or "") or len(url) > 1000:
             raise ValueError("Questo browser non sa ricevere avvisi")
+        if p and (len(unb64(p)) != 65 or len(unb64(a)) != 16):
+            raise ValueError("Chiavi degli avvisi sbagliate")
         with self.lock:
-            v = self.subs(); new = url not in v; v = [x for x in v if x != url]; self.save((v + [url])[-5:] if on else v); return new
+            v = self.subs(); new = all(x["u"] != url for x in v); v = [x for x in v if x["u"] != url]; self.save((v + [dict(u=url, p=p, a=a)])[-5:] if on else v); return new
 
     def jwt(self, aud: str) -> str:
         h = b64(b'{"typ":"JWT","alg":"ES256"}') + "." + b64(json.dumps(dict(aud=aud, exp=int(time.time()) + 6 * 3600, sub="mailto:nobody@example.com")).encode())
@@ -201,12 +221,15 @@ class Push:
         n = d[3]; r, s = d[4:4 + n], d[6 + n:6 + n + d[5 + n]]                    # firma DER -> r e s da 32 byte
         return h + "." + b64(r.lstrip(b"\0").rjust(32, b"\0") + s.lstrip(b"\0").rjust(32, b"\0"))
 
-    def send(self) -> int:
+    def send(self, note: dict) -> int:
         good = 0
-        for url in self.subs():
-            u = urlsplit(url)
+        for x in self.subs():
+            url = x["u"]; u = urlsplit(url); data, enc = b"", {}
+            if x.get("p"):
+                try: data, enc = seal(json.dumps(note, ensure_ascii=False).encode(), unb64(x["p"]), unb64(x["a"])), {"Content-Encoding": "aes128gcm"}
+                except ImportError: pass
             try:
-                rq = urllib.request.Request(url, data=b"", method="POST", headers={"Authorization": f"vapid t={self.jwt(f'https://{u.hostname}')}, k={b64(self.pub)}", "TTL": "3600", "Urgency": "high", "Content-Type": "application/octet-stream"})
+                rq = urllib.request.Request(url, data=data, method="POST", headers={"Authorization": f"vapid t={self.jwt(f'https://{u.hostname}')}, k={b64(self.pub)}", "TTL": "3600", "Urgency": "high", "Content-Type": "application/octet-stream", **enc})
                 with urllib.request.urlopen(rq, timeout=10): good += 1
             except urllib.error.HTTPError as e:
                 print("avviso rifiutato:", e.code, e.read(200), file=sys.stderr, flush=True)
@@ -232,7 +255,7 @@ class Watch:
         return time.time() - self.mouse_t < 60
 
     def tell(self, t: str, b: str) -> int:
-        self.note = dict(t=t, b=b); return self.push.send()
+        self.note = dict(t=t, b=b); return self.push.send(self.note)
 
     def step(self):
         c = self.core; st = c.m.current_state()[0]; mn = c.menu() if st in ("thinking", "attention") else None; here = self.here()
@@ -333,7 +356,7 @@ class Web(BaseHTTPRequestHandler):
                 d = json.loads(raw or b"{}"); sid = str(d.get("sid", ""))
                 if p == "/api/send": c.send(sid, str(d.get("text", "")))
                 elif p == "/api/avvisi":
-                    if self.push.edit(str(d["url"]), bool(d["on"])) and d["on"] and not self.watch.tell("Avvisi accesi", "Ti scrivo qui quando ho finito o ho bisogno di te"):
+                    if self.push.edit(str(d["url"]), bool(d["on"]), str(d.get("p", "")), str(d.get("a", ""))) and d["on"] and not self.watch.tell("Avvisi accesi", "Ti scrivo qui quando ho finito o ho bisogno di te"):
                         raise ValueError("Il servizio di avvisi non risponde: riprova")
                 elif p == "/api/pick": c.pick(sid, int(d["i"]), list(d["opts"]))
                 elif p == "/api/stop": c.stop(sid)

@@ -41,16 +41,23 @@ try:
     ok("non scrive sopra una domanda", rq("/api/send", dict(sid="sess-1", text="ciao"))[0] == 409); ok("domanda diversa rifiutata", rq("/api/pick", dict(sid="sess-1", i=0, opts=["1. Yes", "2. No"]))[0] == 409)
     r = rq("/api/pick", dict(sid="sess-1", i=2, opts=s["opts"])); time.sleep(.4); ok("sceglie la risposta giusta", r[0] == 200 and lb.read_text() == "SCELTA 3. No\n", (r, lb.read_text())); ok("niente doppio tocco", rq("/api/pick", dict(sid="sess-1", i=0, opts=s["opts"]))[0] == 409)
     r = rq("/api/photo", raw=b"\xff\xd8\xff" + b"0" * 100); ok("foto", r[0] == 200 and Path(r[1]["path"]).exists()); ok("solo foto vere", rq("/api/photo", raw=b"#!/bin/sh")[0] == 409)
-    P = rp.Web.push = rp.Push(); W = rp.Web.watch = rp.Watch(core, P); sent = []; P.send = lambda: sent.append(dict(W.note)) or 1; U = "https://fcm.googleapis.com/fcm/send/abc"
+    P = rp.Web.push = rp.Push(); W = rp.Web.watch = rp.Watch(core, P); sent = []; P.send = lambda n: sent.append(dict(n)) or 1; U = "https://fcm.googleapis.com/fcm/send/abc"
     j = P.jwt("https://fcm.googleapis.com"); hh, sg = j.rsplit(".", 1); raw = rp.base64.urlsafe_b64decode(sg + "=="); I = lambda b: (lambda q: b"\x02" + bytes([len(q)]) + q)((b"\0" if b.lstrip(b"\0")[0] > 127 else b"") + b.lstrip(b"\0")); q = I(raw[:32]) + I(raw[32:]); (T / "sig").write_bytes(b"\x30" + bytes([len(q)]) + q)
     subprocess.run(["openssl", "ec", "-in", str(P.pem), "-pubout", "-out", str(T / "pub")], capture_output=True); v = subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(T / "pub"), "-signature", str(T / "sig")], input=hh.encode(), capture_output=True).stdout
     ok("firma valida", len(raw) == 64 and b"OK" in v and len(P.pub) == 65 and P.pub[0] == 4, v); ok("chiave avvisi privata", oct(os.stat(P.pem).st_mode)[-3:] == "600")
     ok("indirizzi estranei rifiutati", all(rq("/api/avvisi", dict(url=x, on=True))[0] == 409 for x in ("http://fcm.googleapis.com/a", "https://127.0.0.1/a", "https://evil.com/fcm.googleapis.com", "https://fcm.googleapis.com.evil.com/a", "https://fcm.googleapis.com@evil.com/")))
-    ok("iscrizione con avviso di prova", rq("/api/avvisi", dict(url=U, on=True))[0] == 200 and P.subs() == [U] and len(sent) == 1); rq("/api/avvisi", dict(url=U, on=True)); ok("riaprendo l'app non ripete", len(sent) == 1); ok("testo solo con la chiave", rq("/api/avviso", k="")[0] == 401 and rq("/api/avviso")[1]["t"] == "Avvisi accesi")
+    ok("iscrizione con avviso di prova", rq("/api/avvisi", dict(url=U, on=True))[0] == 200 and [x['u'] for x in P.subs()] == [U] and len(sent) == 1); rq("/api/avvisi", dict(url=U, on=True)); ok("riaprendo l'app non ripete", len(sent) == 1); ok("testo solo con la chiave", rq("/api/avviso", k="")[0] == 401 and rq("/api/avviso")[1]["t"] == "Avvisi accesi")
     m.LAST = T / "last"; m.LAST.write_text("**Tutto** fatto"); core.menu = lambda fresh=False: None; W.here = lambda: False
     def giro(seen, here, phone): sent.clear(); W.seen, W.here, W.phone = (time.time() if seen else 0), (lambda: here), phone; st[0] = "thinking"; W.step(); st[0] = "done"; W.step(); W.step(); return [x["t"] + "|" + x["b"] for x in sent]
     ok("avvisa una volta sola", giro(0, 0, 0) == ["Ho finito|Tutto fatto"], sent); ok("non se guardi l'app", giro(1, 0, 1) == []); ok("non se sei al PC", giro(0, 1, 0) == []); ok("si' se l'ordine viene dal telefono", len(giro(0, 1, 1)) == 1)
     st[0] = "thinking"; W.phone = True; W.seen = 0; sent.clear(); core.menu = lambda fresh=False: dict(opts=["1. Yes", "2. No"], ask="Posso?", cur=0); W.step(); W.step(); ok("domanda: un avviso", [x["t"] for x in sent] == ["Ho bisogno di te"], sent)
+    try:
+        from cryptography.hazmat.primitives.asymmetric import ec
+        D = rp.unb64; pk = ec.derive_private_key(int.from_bytes(D("yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw"), "big"), ec.SECP256R1())
+        c = rp.b64(rp.seal(b"When I grow up, I want to be a watermelon", D("BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4"), D("BTBZMqHH6r4Tts7J_aSIgg"), pk, D("DGv6ra1nlYgDCS1FRnbzlw")))
+        ok("cifratura uguale all'esempio dello standard", c == "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN", c)
+    except ImportError: print("--   cifratura: manca python-cryptography")
+    ok("chiavi avvisi sbagliate", rq("/api/avvisi", dict(url=U, on=True, p="AAAA", a="AA"))[0] == 409)
     rq("/api/avvisi", dict(url=U, on=False)); ok("spegnere", P.subs() == [])
     got = []; m.claude_pids = lambda: [] if not got else [1]; m._dispatch = lambda *a: got.append(a[0]); m.RUN = T / "run"; r = rq("/api/launch", dict(i=1)); ok("avvio", r[0] == 200 and "kitty" in got[0] and m._launch_choices()[1][1] in (T / "run/launch.sh").read_text(), (r, got)); ok("non ne apre due", rq("/api/launch", dict(i=1))[0] == 409)
     for _ in range(12): z = rq("/api/state", k="B" * 20)[0]
