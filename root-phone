@@ -297,6 +297,7 @@ class Web(BaseHTTPRequestHandler):
     push: Push = None
     watch: Watch = None
     fails: list = []
+    who: dict = {}
     protocol_version, server_version, sys_version, timeout = "HTTP/1.1", "root", "", 30
 
     def log_message(self, *a): pass
@@ -330,6 +331,9 @@ class Web(BaseHTTPRequestHandler):
         if p == "/api/state":
             if self.auth():
                 if self.watch: self.watch.seen = time.time()
+                ua = self.headers.get("User-Agent") or ""; v = re.search(r"RootApp/\d+", ua) or re.search(r"(Chrome|Firefox)/\d+", ua); v = v[0] if v else "altro"
+                if time.time() - Web.who.get(v, 0) > 60: print("collegato:", v, file=sys.stderr, flush=True)      # quale app sta guardando: serve a capire i problemi
+                Web.who[v] = time.time()
                 try: self.out(200, self.core.state(max(0, int(q.get("n", "0"))), q.get("sid", "")))
                 except ValueError as e: self.out(400, dict(err=str(e)))
             return
