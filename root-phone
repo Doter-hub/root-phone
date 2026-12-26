@@ -302,12 +302,14 @@ class Web(BaseHTTPRequestHandler):
 
     def log_message(self, *a): pass
 
-    def out(self, code, body, ctype="application/json", cache="no-store"):
+    def out(self, code, body, ctype="application/json", cache="no-store", name=""):
         b = json.dumps(body, ensure_ascii=False).encode() if ctype == "application/json" else body
         self.send_response(code)
         for k, v in {"Content-Type": ctype, "Content-Length": str(len(b)), "Cache-Control": cache, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
                      "Content-Security-Policy": "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}.items():
             self.send_header(k, v)
+        if name:
+            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
         if code >= 400:
             self.send_header("Connection", "close"); self.close_connection = True
         self.end_headers(); self.wfile.write(b)
@@ -347,7 +349,7 @@ class Web(BaseHTTPRequestHandler):
             t = {"js": "text/javascript; charset=utf-8", "json": "application/manifest+json", "png": "image/png"}[p.rsplit(".", 1)[1]]
             return self.out(200, (WEB / p[1:]).read_bytes(), t, "no-cache")
         if p == "/root.apk" and (WEB / "root.apk").exists():
-            return self.out(200, (WEB / "root.apk").read_bytes(), "application/vnd.android.package-archive")
+            return self.out(200, (WEB / "root.apk").read_bytes(), "application/vnd.android.package-archive", name=f"Root-{apk()}.apk")
         if re.fullmatch(r"/s/(idle|thinking|done|attention)-\d{1,2}\.svg", p) and (self.core.m.SHARE / p[3:]).exists():
             return self.out(200, (self.core.m.SHARE / p[3:]).read_bytes(), "image/svg+xml", "max-age=3600")
         self.out(404, dict(err="non c'è"))
