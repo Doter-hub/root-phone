@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="it.doterhub.root">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <queries><package android:name="com.tailscale.ipn" /></queries>
     <application android:label="Root" android:icon="@mipmap/icona" android:theme="@style/Tema" android:allowBackup="false" android:usesCleartextTraffic="false">
         <activity android:name=".Main" android:exported="true" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize"
@@ -18,5 +21,8 @@
                 <data android:scheme="rootapp" android:host="apri" />
             </intent-filter>
         </activity>
+        <service android:name=".Filo" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Tiene accesa la VPN finche' l'app non viene chiusa" />
+        </service>
     </application>
 </manifest>

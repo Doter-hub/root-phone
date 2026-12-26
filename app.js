@@ -70,7 +70,7 @@ async function poll(now) {
   try {
     const r = await api(`/api/state?n=${n}&sid=${encodeURIComponent(sid)}`); if (g != gen) return; const b = bottom(), first = r.full;
     giu = 0; apri(false); off = r.now - Date.now() / 1000; if (r.full) { $('f').replaceChildren(); grp = null; wait = []; }
-    sid = r.sid; n = r.n; S = r; r.items.forEach(add); if (r.state != 'thinking' && wait.length) { wait = wait.filter(w => Date.now() - w.t < 8000 || (w.e.remove(), false)) } wait.forEach(w => $('f').append(w.e));
+    sid = r.sid; n = r.n; S = r; if (inApp) nuova(); r.items.forEach(add); if (r.state != 'thinking' && wait.length) { wait = wait.filter(w => Date.now() - w.t < 8000 || (w.e.remove(), false)) } wait.forEach(w => $('f').append(w.e));
     menu(r.menu); $('go').disabled = busy || !r.ready; if (r.state == 'off') { if (!$('la')) { const d = E('div'); d.id = 'la'; r.launch.forEach((l, i) => { const x = E('button', 'big', 'Avvia: ' + l); x.onclick = async () => { x.disabled = true; try { await api('/api/launch', { i }) } catch (e) { say(e.message) } x.disabled = false; poll() }; d.append(x) }); $('f').append(d) } } else $('la')?.remove();
     draw(); if (first || (b && r.items.length)) down(); $('giu').hidden = bottom();
   } catch (e) { if (g != gen || !K) return; if (e.net) { S = null; apri(true); giu = giu || Date.now(); const pre = Date.now() - giu < 15000; $('st').textContent = pre ? 'Mi collego' : 'Non raggiungo il PC'; $('sub').textContent = pre ? 'aspetto la VPN' : 'È acceso? Tailscale è attivo?'; $('bar').className = ''; $('stop').hidden = true } else say(e.message) }
@@ -103,8 +103,11 @@ async function iscrivi() {
 }
 // l'app Android (UA RootApp) accende la VPN da sola; in Chrome si offre di installarla e le si passa la chiave
 const inApp = navigator.userAgent.includes('RootApp/'), android = /Android/.test(navigator.userAgent), lega = () => `intent://apri/${encodeURIComponent(K)}#Intent;scheme=rootapp;package=it.doterhub.root;end`;
-function nuova() { $('nuova').hidden = inApp || !android || localStorage.nuova == '0'; $('lega').href = lega() }
-$('lega').onclick = () => { localStorage.app = '1' }; $('nuova').querySelector('button').onclick = () => { localStorage.nuova = '0'; nuova() };
+const versione = +(navigator.userAgent.match(/RootApp\/(\d+)/) || [])[1];
+function nuova() {
+  if (inApp) { const v = S?.apk || 0; $('nuova').hidden = !(v > versione) || localStorage.nuova == 'v' + v; $('nuova').querySelector('p').textContent = 'C\'è una versione nuova dell\'app.'; $('nuova').querySelector('a').textContent = 'Scarica e installa'; $('lega').hidden = true; return }
+  $('nuova').hidden = !android || localStorage.nuova == '0'; $('lega').href = lega() }
+$('lega').onclick = () => { localStorage.app = '1' }; $('nuova').querySelector('button').onclick = () => { localStorage.nuova = inApp ? 'v' + S?.apk : '0'; nuova() };
 function apri(si) { if (!si || inApp || localStorage.app != '1') return $('apri')?.remove(); if (!$('apri')) { const a = E('a', '', 'Apri l\'app Root'); a.id = 'apri'; a.href = lega(); $('f').append(a); down() } }
 async function avvisi() {
   nuova(); if (inApp && 'serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => { }); if (inApp || !okPush) return; $('avv').hidden = false;

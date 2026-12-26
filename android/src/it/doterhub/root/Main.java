@@ -3,10 +3,12 @@ package it.doterhub.root;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -25,18 +27,22 @@ import android.widget.TextView;
 
 /** Root: accende Tailscale quando si apre, lo spegne quando si chiude, e mostra la pagina che sta sul PC. */
 public class Main extends Activity {
-    static final String TS = "com.tailscale.ipn", SU = TS + ".CONNECT_VPN", GIU = TS + ".DISCONNECT_VPN";
+    static final String TS = "com.tailscale.ipn", SU = TS + ".CONNECT_VPN";
     static final int FOTO = 7;
     final Handler h = new Handler(Looper.getMainLooper());
+    static Main io;
     WebView web;
     TextView msg;
     ValueCallback<Uri[]> foto;
-    boolean visibile, scelgo, errore, pronta;
+    boolean visibile, errore, pronta;
     long acceso, aperta;
     int prove;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        io = this;
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
         FrameLayout f = new FrameLayout(this);
         web = new WebView(this);
         web.setBackgroundColor(0xff060607);
@@ -46,7 +52,7 @@ public class Main extends Activity {
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
         s.setTextZoom(100);
-        s.setUserAgentString(s.getUserAgentString() + " RootApp/1");
+        s.setUserAgentString(s.getUserAgentString() + " RootApp/" + getString(R.string.versione));
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 if (nostro(r.getUrl())) return false;
@@ -65,12 +71,14 @@ public class Main extends Activity {
         web.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
                 if (foto != null) foto.onReceiveValue(null);
-                foto = cb; scelgo = true;
+                foto = cb;
                 try { startActivityForResult(new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), FOTO); }
-                catch (ActivityNotFoundException e) { foto = null; scelgo = false; return false; }
+                catch (ActivityNotFoundException e) { foto = null; return false; }
                 return true;
             }
         });
+        // l'aggiornamento dell'app lo scarica il browser
+        web.setDownloadListener((u, ua, cd, mime, len) -> { if (nostro(Uri.parse(u))) try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(u))); } catch (ActivityNotFoundException e) { /* nessun browser */ } });
         msg = new TextView(this);
         msg.setTextColor(0xfff7f5f0); msg.setTextSize(16); msg.setGravity(Gravity.CENTER); msg.setBackgroundColor(0xff060607);
         int d = (int) (28 * getResources().getDisplayMetrics().density); msg.setPadding(d, d, d, d);
@@ -125,36 +133,30 @@ public class Main extends Activity {
         h.postDelayed(this, 1000);
     } };
 
-    final Runnable spegni = new Runnable() { public void run() {
-        if (!visibile && !scelgo) sendBroadcast(new Intent(GIU).setClassName(TS, TS + ".IPNReceiver"));
-    } };
-
     @Override protected void onStart() {
         super.onStart();
-        visibile = true; h.removeCallbacks(spegni);
+        visibile = true;
+        startForegroundService(new Intent(this, Filo.class));
         long ora = SystemClock.elapsedRealtime();
         if (ora - acceso > 3000) { prove = 0; acceso = 0; aperta = ora; }     // appena acceso: e' solo il passaggio da Tailscale, non una nuova apertura
         web.onResume(); h.removeCallbacks(veglia); h.post(veglia);
         if (errore) h.post(ricarica);
     }
 
+    /** Ridotta: la VPN resta accesa. La spegne Filo, quando l'app viene chiusa davvero. */
     @Override protected void onStop() {
         super.onStop();
         visibile = false; h.removeCallbacks(veglia); web.onPause();
-        if (isChangingConfigurations() || scelgo) return;
-        // subito, prima che il telefono addormenti l'app; un attimo dopo solo se siamo usciti per colpa dell'accensione
-        if (SystemClock.elapsedRealtime() - acceso < 2000 && !isFinishing()) h.postDelayed(spegni, 2000); else spegni.run();
     }
 
     @Override protected void onActivityResult(int r, int esito, Intent d) {
         super.onActivityResult(r, esito, d);
         if (r != FOTO) return;
-        scelgo = false;
         if (foto != null) foto.onReceiveValue(esito == RESULT_OK && d != null && d.getData() != null ? new Uri[]{d.getData()} : null);
         foto = null;
     }
 
     @Override public void onBackPressed() { moveTaskToBack(true); }
 
-    @Override protected void onDestroy() { h.removeCallbacksAndMessages(null); web.destroy(); super.onDestroy(); }
+    @Override protected void onDestroy() { if (io == this) io = null; h.removeCallbacksAndMessages(null); web.destroy(); super.onDestroy(); }
 }

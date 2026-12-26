@@ -102,7 +102,7 @@ class Core:
             items = [dict(k=i["kind"], x=(i.get("full") or i["text"])[:12000], t=i["t"], d=i.get("detail", ""), c=(i.get("new") or "")[:6000]) for i in it[a:]]
             return dict(state=st, since=self.session().get("since"), now=time.time(), sid=self.sid(), n=self.tot, full=full, items=items, ctx=self.act.ctx,
                         cwd=self.m.Activity._short(self.session().get("cwd", "")), menu=self.menu(), ready=bool(self.target()),
-                        launch=[l for l, _ in self.m.CFG["launchers"]] if st == "off" else [])
+                        apk=apk(), launch=[l for l, _ in self.m.CFG["launchers"]] if st == "off" else [])
 
     def _kt(self, sid):
         with self.lock:
@@ -163,6 +163,12 @@ class Core:
         if not ext:
             raise ValueError("Mando solo foto JPG o PNG")
         self.m.SHOTS.mkdir(parents=True, exist_ok=True); p = self.m.SHOTS / f"telefono-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}.{ext}"; p.write_bytes(data); return str(p)
+
+
+def apk() -> int:
+    """Versione dell'app Android pronta da scaricare."""
+    try: return int((WEB / "root.apk.versione").read_text())
+    except (OSError, ValueError): return 0
 
 
 def b64(b: bytes) -> str:
